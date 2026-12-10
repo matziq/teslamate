@@ -1,0 +1,247 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "A quiet view of Aurora and 🍒💣. Battery cards show latest-known telemetry (not live, not limited to the selected window). History is capped at 48 hours; shorter ranges are supported. Totals include completed drives/charges fully inside that window, with ongoing or boundary-crossing events counted separately. Rated miles are estimates. Times are MST (America/Phoenix). Missing measurements and incomplete prices are unknown, not zero. Darkstar and all existing dashboards are unchanged.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 1,
+      "panels": [],
+      "repeat": "car_id",
+      "title": "$car_id",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+      "description": "Latest battery-bearing position or latest reported charging session, independent of the history window. Battery and rated range always come from the same sample. Missing range stays unknown. Reports older than one hour are labeled stale. Recorded state is the latest state transition or still-open drive/charge, not proof the car is currently connected. This dashboard never wakes a car.",
+      "fieldConfig": {
+        "defaults": { "color": { "mode": "fixed", "fixedColor": "text" }, "mappings": [], "noValue": "No report" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Battery" }, "properties": [{ "id": "unit", "value": "percent" }, { "id": "decimals", "value": 0 }, { "id": "min", "value": 0 }, { "id": "max", "value": 100 }] },
+          { "matcher": { "id": "byName", "options": "Rated range" }, "properties": [{ "id": "unit", "value": "lengthmi" }, { "id": "decimals", "value": 0 }] }
+        ]
+      },
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 1 },
+      "id": 2,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "pluginVersion": "13.2.4",
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH owned AS (\n  SELECT id FROM cars WHERE name IN ('Aurora', '🍒💣') AND id IN (${car_id:csv})\n)\nSELECT sample.battery_level AS \"Battery\",\n  (sample.rated_battery_range_km / 1.609344)::float8 AS \"Rated range\",\n  COALESCE(to_char(sample.date AT TIME ZONE 'UTC' AT TIME ZONE 'America/Phoenix', 'MM/DD/YYYY HH24:MI') || ' MST' ||\n    CASE WHEN sample.date < timezone('UTC', now()) - interval '1 hour' THEN ' (stale)' ELSE '' END, 'No battery report') AS \"Last battery report\",\n  COALESCE(status.state, 'Unknown') AS \"Recorded state\"\nFROM owned o\nLEFT JOIN LATERAL (\n  SELECT date, battery_level, rated_battery_range_km FROM (\n    (SELECT p.date, p.battery_level, p.rated_battery_range_km, 0 AS priority\n     FROM positions p WHERE p.car_id = o.id AND p.ideal_battery_range_km IS NOT NULL\n       AND p.battery_level BETWEEN 0 AND 100 AND p.date <= timezone('UTC', now())\n     ORDER BY p.date DESC, p.id DESC LIMIT 1)\n    UNION ALL\n    (SELECT q.date, q.battery_level, q.rated_battery_range_km, 1 AS priority\n     FROM (\n       SELECT id, start_date FROM charging_processes\n       WHERE car_id = o.id AND start_date <= timezone('UTC', now())\n       ORDER BY start_date DESC, id DESC OFFSET 0\n     ) cp\n     CROSS JOIN LATERAL (\n       SELECT ch.date, ch.battery_level, ch.rated_battery_range_km FROM charges ch\n       WHERE ch.charging_process_id = cp.id AND ch.battery_level BETWEEN 0 AND 100\n         AND ch.date <= timezone('UTC', now())\n       ORDER BY ch.date DESC, ch.id DESC LIMIT 1\n     ) q\n     ORDER BY cp.start_date DESC, cp.id DESC LIMIT 1)\n  ) candidates ORDER BY date DESC, priority DESC LIMIT 1\n) sample ON true\nLEFT JOIN LATERAL (\n  SELECT state FROM (\n    (SELECT initcap(s.state::text) AS state, s.start_date, 0 AS priority FROM states s\n     WHERE s.car_id = o.id AND s.start_date <= timezone('UTC', now()) ORDER BY s.start_date DESC, s.id DESC LIMIT 1)\n    UNION ALL\n    (SELECT 'Driving' AS state, d.start_date, 1 AS priority FROM drives d\n     WHERE d.car_id = o.id AND d.end_date IS NULL AND d.start_date <= timezone('UTC', now()) ORDER BY d.start_date DESC, d.id DESC LIMIT 1)\n    UNION ALL\n    (SELECT 'Charging' AS state, cp.start_date, 2 AS priority FROM charging_processes cp\n     WHERE cp.car_id = o.id AND cp.end_date IS NULL AND cp.start_date <= timezone('UTC', now()) ORDER BY cp.start_date DESC, cp.id DESC LIMIT 1)\n  ) events ORDER BY start_date DESC, priority DESC LIMIT 1\n) status ON true;",
+          "refId": "A"
+        }
+      ],
+      "title": "Latest known battery & state",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+      "description": "Last reported charge level in each five-minute bucket, using non-streaming positions and charging samples. Empty buckets stay gaps: a sleeping/offline car is not a flat live trace. History is capped at 48 hours. No raw position download.",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "blue" },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "gradientMode": "none",
+            "hideFrom": { "legend": false, "tooltip": false, "viz": false },
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 3,
+            "scaleDistribution": { "type": "linear" },
+            "showPoints": "always",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "none" },
+            "thresholdsStyle": { "mode": "off" }
+          },
+          "decimals": 0,
+          "mappings": [],
+          "max": 100,
+          "min": 0,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 1 },
+      "id": 3,
+      "interval": "5m",
+      "maxDataPoints": 600,
+      "options": {
+        "legend": { "showLegend": false, "displayMode": "list", "placement": "bottom", "calcs": [] },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "pluginVersion": "13.2.4",
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (\n  SELECT greatest($__timeFrom()::timestamptz, least($__timeTo()::timestamptz, now()) - interval '48 hours') AT TIME ZONE 'UTC' AS lo,\n    least($__timeTo()::timestamptz, now()) AT TIME ZONE 'UTC' AS hi\n), owned AS (\n  SELECT id FROM cars WHERE name IN ('Aurora', '🍒💣') AND id IN (${car_id:csv})\n), samples AS (\n  SELECT p.date, p.battery_level, 0 AS priority, p.id FROM positions p\n  JOIN owned o ON o.id = p.car_id CROSS JOIN bounds b\n  WHERE p.ideal_battery_range_km IS NOT NULL AND p.battery_level BETWEEN 0 AND 100\n    AND p.date >= b.lo AND p.date <= b.hi\n  UNION ALL\n  SELECT ch.date, ch.battery_level, 1 AS priority, ch.id FROM charging_processes cp\n  JOIN owned o ON o.id = cp.car_id JOIN charges ch ON ch.charging_process_id = cp.id CROSS JOIN bounds b\n  WHERE cp.start_date <= b.hi AND (cp.end_date >= b.lo OR cp.end_date IS NULL)\n    AND ch.date >= b.lo AND ch.date <= b.hi AND ch.battery_level BETWEEN 0 AND 100\n), buckets AS (\n  SELECT DISTINCT ON (bucket) bucket, battery_level FROM (\n    SELECT date_bin(interval '5 minutes', date, timestamp '2000-01-01') AS bucket, date, battery_level, priority, id FROM samples\n  ) s ORDER BY bucket, date DESC, priority DESC, id DESC\n)\nSELECT tick AT TIME ZONE 'UTC' AS \"time\", buckets.battery_level::float8 AS \"Charge\"\nFROM bounds b CROSS JOIN LATERAL generate_series(date_bin(interval '5 minutes', b.lo, timestamp '2000-01-01'), b.hi, interval '5 minutes') tick\nLEFT JOIN buckets ON buckets.bucket = tick WHERE b.hi >= b.lo ORDER BY tick;",
+          "refId": "A"
+        }
+      ],
+      "title": "Battery history · up to 48 hours",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+      "description": "Completed trips fully inside the selected window (48h maximum). Ongoing and boundary-crossing trips are counted as not included; their entire distance is not assigned to this window. Miles/time become unknown if any included trip lacks that measurement. No drives and no excluded events genuinely means zero.",
+      "fieldConfig": {
+        "defaults": { "decimals": 0, "mappings": [], "noValue": "Unknown" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Miles" }, "properties": [{ "id": "unit", "value": "lengthmi" }, { "id": "decimals", "value": 1 }] },
+          { "matcher": { "id": "byName", "options": "Hours driving" }, "properties": [{ "id": "unit", "value": "suffix:hr" }, { "id": "decimals", "value": 1 }] }
+        ]
+      },
+      "gridPos": { "h": 4, "w": 12, "x": 0, "y": 7 },
+      "id": 4,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "pluginVersion": "13.2.4",
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (\n  SELECT greatest($__timeFrom()::timestamptz, least($__timeTo()::timestamptz, now()) - interval '48 hours') AT TIME ZONE 'UTC' AS lo,\n    least($__timeTo()::timestamptz, now()) AT TIME ZONE 'UTC' AS hi\n), owned AS (\n  SELECT id FROM cars WHERE name IN ('Aurora', '🍒💣') AND id IN (${car_id:csv})\n), events AS (\n  SELECT d.*, (d.start_date >= b.lo AND d.end_date <= b.hi) IS TRUE AS included\n  FROM drives d JOIN owned o ON o.id = d.car_id CROSS JOIN bounds b\n  WHERE b.hi > b.lo AND d.start_date < b.hi AND (d.end_date > b.lo OR d.end_date IS NULL)\n    AND (d.end_date >= d.start_date OR d.end_date IS NULL)\n), completed AS (SELECT * FROM events WHERE included)\nSELECT count(*)::int AS \"Trips\",\n  CASE WHEN count(*) = count(distance) FILTER (WHERE distance >= 0) THEN COALESCE(sum(distance), 0) / 1.609344 END::float8 AS \"Miles\",\n  CASE WHEN count(*) = count(duration_min) FILTER (WHERE duration_min >= 0) THEN COALESCE(sum(duration_min), 0) / 60.0 END::float8 AS \"Hours driving\",\n  (SELECT count(*)::int FROM events WHERE NOT included) AS \"Not included (ongoing / boundary)\"\nFROM completed;",
+          "refId": "A"
+        }
+      ],
+      "title": "Drives · completed in window",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+      "description": "Completed sessions fully inside the selected window (48h maximum). Added energy is energy delivered to the battery, not wall energy. Time is TeslaMate's recorded charging duration. Ongoing/boundary sessions are excluded and counted separately; no prorated or duplicated energy/cost. Missing energy/time remains unknown. Total USD cost is shown only when every included session has a recorded cost; unknown does not mean free. Zero completed sessions means zero completed-session totals.",
+      "fieldConfig": {
+        "defaults": { "decimals": 0, "mappings": [], "noValue": "Unknown" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Added energy" }, "properties": [{ "id": "unit", "value": "kwatth" }, { "id": "decimals", "value": 1 }] },
+          { "matcher": { "id": "byName", "options": "Hours charging" }, "properties": [{ "id": "unit", "value": "suffix:hr" }, { "id": "decimals", "value": 1 }] },
+          { "matcher": { "id": "byName", "options": "Cost (USD)" }, "properties": [{ "id": "unit", "value": "currencyUSD" }, { "id": "decimals", "value": 2 }, { "id": "noValue", "value": "Not fully priced" }] }
+        ]
+      },
+      "gridPos": { "h": 4, "w": 12, "x": 12, "y": 7 },
+      "id": 5,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "pluginVersion": "13.2.4",
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (\n  SELECT greatest($__timeFrom()::timestamptz, least($__timeTo()::timestamptz, now()) - interval '48 hours') AT TIME ZONE 'UTC' AS lo,\n    least($__timeTo()::timestamptz, now()) AT TIME ZONE 'UTC' AS hi\n), owned AS (\n  SELECT id FROM cars WHERE name IN ('Aurora', '🍒💣') AND id IN (${car_id:csv})\n), events AS (\n  SELECT cp.*, (cp.start_date >= b.lo AND cp.end_date <= b.hi) IS TRUE AS included\n  FROM charging_processes cp JOIN owned o ON o.id = cp.car_id CROSS JOIN bounds b\n  WHERE b.hi > b.lo AND cp.start_date < b.hi AND (cp.end_date > b.lo OR cp.end_date IS NULL)\n    AND (cp.end_date >= cp.start_date OR cp.end_date IS NULL)\n), completed AS (SELECT * FROM events WHERE included)\nSELECT count(*)::int AS \"Sessions\",\n  CASE WHEN count(*) = count(charge_energy_added) FILTER (WHERE charge_energy_added >= 0) THEN COALESCE(sum(charge_energy_added), 0) END::float8 AS \"Added energy\",\n  CASE WHEN count(*) = count(duration_min) FILTER (WHERE duration_min >= 0) THEN COALESCE(sum(duration_min), 0) / 60.0 END::float8 AS \"Hours charging\",\n  CASE WHEN count(*) = count(cost) THEN COALESCE(sum(cost), 0) END::float8 AS \"Cost (USD)\",\n  (SELECT count(*)::int FROM events WHERE NOT included) AS \"Not included (ongoing / boundary)\"\nFROM completed;",
+          "refId": "A"
+        }
+      ],
+      "title": "Charging · completed in window",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+      "description": "Five newest completed trips fully inside the history window, newest first. Times are explicitly MST regardless of browser timezone. Named geofences are preferred to city/name; unknown endpoints are labeled Unknown. Full street addresses and coordinates are not displayed.",
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "decimals": 0, "mappings": [], "noValue": "Unknown" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Route" }, "properties": [{ "id": "custom.width", "value": 300 }] },
+          { "matcher": { "id": "byName", "options": "Miles" }, "properties": [{ "id": "unit", "value": "lengthmi" }, { "id": "decimals", "value": 1 }] }
+        ]
+      },
+      "gridPos": { "h": 5, "w": 24, "x": 0, "y": 11 },
+      "id": 6,
+      "options": {
+        "cellHeight": "sm",
+        "footer": { "show": false, "countRows": false, "reducer": ["sum"], "fields": "" },
+        "showHeader": true
+      },
+      "pluginVersion": "13.2.4",
+      "targets": [
+        {
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH bounds AS (\n  SELECT greatest($__timeFrom()::timestamptz, least($__timeTo()::timestamptz, now()) - interval '48 hours') AT TIME ZONE 'UTC' AS lo,\n    least($__timeTo()::timestamptz, now()) AT TIME ZONE 'UTC' AS hi\n), owned AS (\n  SELECT id FROM cars WHERE name IN ('Aurora', '🍒💣') AND id IN (${car_id:csv})\n), recent AS (\n  SELECT d.* FROM drives d JOIN owned o ON o.id = d.car_id CROSS JOIN bounds b\n  WHERE b.hi > b.lo AND d.start_date >= b.lo AND d.start_date < b.hi AND d.end_date <= b.hi AND d.end_date > b.lo\n    AND d.end_date >= d.start_date\n  ORDER BY d.start_date DESC, d.id DESC LIMIT 5\n)\nSELECT to_char(d.start_date AT TIME ZONE 'UTC' AT TIME ZONE 'America/Phoenix', 'MM/DD HH24:MI') || ' MST' AS \"Started (MST)\",\n  left(COALESCE(NULLIF(sg.name, ''), NULLIF(sa.name, ''), NULLIF(sa.city, ''), 'Unknown'), 60) || ' -> ' ||\n  left(COALESCE(NULLIF(eg.name, ''), NULLIF(ea.name, ''), NULLIF(ea.city, ''), 'Unknown'), 60) AS \"Route\",\n  CASE WHEN d.distance >= 0 THEN d.distance / 1.609344 END::float8 AS \"Miles\",\n  CASE WHEN d.duration_min >= 0 THEN d.duration_min END AS \"Minutes\"\nFROM recent d\nLEFT JOIN geofences sg ON sg.id = d.start_geofence_id LEFT JOIN geofences eg ON eg.id = d.end_geofence_id\nLEFT JOIN addresses sa ON sa.id = d.start_address_id LEFT JOIN addresses ea ON ea.id = d.end_address_id\nORDER BY d.start_date DESC, d.id DESC;",
+          "refId": "A"
+        }
+      ],
+      "title": "Recent completed trips · newest 5",
+      "type": "table"
+    }
+  ],
+  "preload": false,
+  "refresh": "5m",
+  "schemaVersion": 41,
+  "tags": ["teslamate", "owned-cars", "48h"],
+  "templating": {
+    "list": [
+      {
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "grafana-postgresql-datasource", "uid": "TeslaMate" },
+        "definition": "SELECT id AS __value, name AS __text FROM cars WHERE name IN ('Aurora', '🍒💣') ORDER BY CASE name WHEN 'Aurora' THEN 0 ELSE 1 END, id;",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Owned cars",
+        "multi": true,
+        "name": "car_id",
+        "options": [],
+        "query": "SELECT id AS __value, name AS __text FROM cars WHERE name IN ('Aurora', '🍒💣') ORDER BY CASE name WHEN 'Aurora' THEN 0 ELSE 1 END, id;",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-48h", "to": "now" },
+  "timepicker": { "refresh_intervals": ["5m", "15m", "30m", "1h"] },
+  "timezone": "America/Phoenix",
+  "title": "My cars — last 48 hours",
+  "uid": "my-cars-48h",
+  "version": 1,
+  "weekStart": "sunday"
+}

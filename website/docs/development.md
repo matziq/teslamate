@@ -138,6 +138,21 @@ Then edit the respective dashboard(s) locally. To export a dashboard hit the 'Sa
 
 When making larger changes to Grafana Dashboards please include updated screenshots (1920x1080 @ x2, Grafana running in Kiosk mode) in `./website/static/screenshots`. Ensure to blur sensitive information.
 
+### Compact owned-car view
+
+`grafana/dashboards/my-cars-48h.json` is an additive dashboard named **My cars — last 48 hours** (UID `my-cars-48h`). It shows only cars named **Aurora** and **🍒💣**, even if another car ID is supplied in the URL. It does not delete Darkstar's history, change other dashboards, or set a global home dashboard. If either owned car is renamed in TeslaMate, update the name allowlist in both the picker and the panel queries.
+
+To install only this dashboard, sign in to your existing Grafana as an editor/admin and choose **Dashboards → New → Import**. Upload this JSON, keep UID `my-cars-48h`, select the existing TeslaMate folder, and import. The dashboard uses the existing PostgreSQL datasource UID `TeslaMate`, matching the other repository dashboards. If your installation uses a different UID, replace the datasource references in this JSON with that existing datasource UID before importing; do not create or change database users. If Grafana offers to overwrite an existing UID, cancel and inspect it first. Do not run a bulk dashboard restore or replace the Grafana image just to add this view.
+
+The initial view selects both owned cars and **Last 48 hours**, with five-minute refresh and **America/Phoenix** (MST, UTC−7 year-round). Select one car for a shorter mobile view. Grafana stacks half-width panels on narrow screens; the recent-trips table can scroll horizontally. Verify both rows, the car picker, MST, the time range, and absence of query errors after importing, then bookmark the new dashboard if useful.
+
+- **Latest known battery:** battery percentage, rated-range estimate in miles, sample timestamp, and recorded state. This is intentionally independent of the history range. Reports over one hour old say **stale**; a sleeping car is not polled or woken. State is the last logged state/open event, not a live-connectivity guarantee. Percentage and range come from one sample; a missing range is not filled from older telemetry.
+- **History and totals:** the picker may shorten history, but SQL caps it at 48 hours and never includes future data. The battery plot keeps only the last sample per five-minute bucket; unreported buckets stay gaps. The positions query uses the existing non-streaming partial-index predicate, and charging is joined by session ID.
+- **Drives and charging:** totals count completed events fully contained in the selected window, once per trip/session. **Not included (ongoing / boundary)** makes omitted open or boundary-crossing events visible; their full distance, energy, duration, or cost is not misattributed to this window. These are not prorated wall-clock totals. Missing measurements show **Unknown**. Cost is USD and says **Not fully priced** unless every included charge has a cost; recorded free sessions remain $0. No completed sessions gives zero completed-session totals.
+- **Recent trips:** at most five completed trips, with MST start times, named route, miles, and minutes. No street coordinates, VINs, or full addresses are displayed.
+
+Run the focused checks from the repository root with `node --test grafana/test/my-cars-48h.test.mjs` after installing the existing locked mobile development dependencies (`npm ci --prefix mobile --ignore-scripts`, if not already present). They execute the actual dashboard SQL on embedded PostgreSQL with synthetic data, including stale/missing telemetry, ownership filtering, window boundaries, duplicate samples, and incomplete prices. This is not a substitute for checking query plans and rendering on the live database. No migration or additional production index is installed by this dashboard.
+
 ### Grafana VS Code Extension
 
 The Grafana VS Code extension allows you to open Grafana dashboards as JSON files in VS Code, and preview them live with data from a Grafana instance of your choice.

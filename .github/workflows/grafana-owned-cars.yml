@@ -1,0 +1,31 @@
+name: Owned-car Grafana dashboard
+
+on:
+  push:
+    paths:
+      - "grafana/dashboards/my-cars-48h.json"
+      - "grafana/test/my-cars-48h.test.mjs"
+      - "mobile/package*.json"
+      - ".github/workflows/grafana-owned-cars.yml"
+  pull_request:
+    paths:
+      - "grafana/dashboards/my-cars-48h.json"
+      - "grafana/test/my-cars-48h.test.mjs"
+      - "mobile/package*.json"
+      - ".github/workflows/grafana-owned-cars.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.16.0"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --prefix mobile --ignore-scripts
+      - run: node --test grafana/test/my-cars-48h.test.mjs
