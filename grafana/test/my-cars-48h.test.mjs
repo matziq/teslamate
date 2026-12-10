@@ -18,14 +18,14 @@ const now = "2026-12-10T18:00:00Z";
 const from = "2026-12-08T18:00:00Z";
 const queries = new Map(
   dashboard.panels
-    .filter((panel) => panel.targets)
+    .filter((panel) => panel.targets?.[0]?.rawSql)
     .map((panel) => [panel.id, panel.targets[0].rawSql]),
 );
 
 function sql(id, car = 1, start = from, end = now) {
   return queries
     .get(id)
-    .replaceAll("${car_id:csv}", String(car))
+    .replaceAll("(SELECT id FROM cars WHERE name = 'Aurora')", String(car))
     .replaceAll("$__timeFrom()", `'${start}'`)
     .replaceAll("$__timeTo()", `'${end}'`)
     .replaceAll("now()", `timestamptz '${now}'`);
@@ -89,36 +89,34 @@ async function fixture(t) {
   return db;
 }
 
-test("dashboard is additive, repeatable, owned-only and defaults to 48 hours in MST", () => {
+test("dashboard pairs fixed car columns without overlaps and defaults to 48 hours in MST", () => {
   assert.equal(dashboard.uid, "my-cars-48h");
   assert.deepEqual(dashboard.time, { from: "now-48h", to: "now" });
   assert.equal(dashboard.timezone, "America/Phoenix");
   assert.equal(dashboard.refresh, "5m");
-  const variable = dashboard.templating.list[0];
-  assert.equal(variable.name, "car_id");
-  assert.equal(variable.includeAll, true);
-  assert.equal(variable.multi, true);
-  assert.equal(variable.current.value, "$__all");
-  assert.equal(variable.hide, 0);
-  assert.equal(dashboard.panels[0].repeat, "car_id");
+  assert.deepEqual(dashboard.templating.list, []);
   const battery = dashboard.panels.find((panel) => panel.id === 2);
-  assert.equal(
-    battery.options.reduceOptions.fields,
-    "/.*/",
-    "Include freshness and recorded-state text fields, not just numeric fields",
-  );
-  assert.equal(new Set(dashboard.panels.map((panel) => panel.id)).size, 6);
-  const panels = dashboard.panels.filter((panel) => panel.type !== "row");
+  assert.equal(battery.type, "gauge");
+  assert.equal(battery.options.reduceOptions.fields, "/^Battery$/");
+  assert.equal(new Set(dashboard.panels.map((panel) => panel.id)).size, 14);
+  assert.ok(dashboard.links[0].url.endsWith("?theme=light"));
+  const panels = dashboard.panels;
   for (const panel of panels) {
-    assert.equal(panel.datasource.uid, "TeslaMate");
-    assert.match(queries.get(panel.id), /name IN \('Aurora', '🍒💣'\)/);
-    assert.match(queries.get(panel.id), /id IN \(\$\{car_id:csv\}\)/);
-    assert.doesNotMatch(
-      queries.get(panel.id),
-      /\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i,
-    );
+    if (panel.targets[0].rawSql) {
+      assert.equal(panel.datasource.uid, "TeslaMate");
+      assert.match(queries.get(panel.id), /name IN \('Aurora', '🍒💣'\)/);
+      assert.match(queries.get(panel.id), /id = \(SELECT id FROM cars WHERE name = '(Aurora|🍒💣)'\)/);
+      assert.doesNotMatch(
+        queries.get(panel.id),
+        /\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i,
+      );
+    } else {
+      assert.equal(panel.datasource.uid, "-- Dashboard --");
+      assert.equal(panel.targets[0].panelId, panel.id < 100 ? 2 : 102);
+      assert.equal(panel.type, "stat");
+    }
     assert.ok(panel.gridPos.x + panel.gridPos.w <= 24);
-    assert.ok(panel.gridPos.h >= 4);
+    assert.ok(panel.gridPos.h >= 3);
     for (const other of panels.filter((candidate) => candidate.id > panel.id)) {
       const a = panel.gridPos;
       const b = other.gridPos;
@@ -129,6 +127,17 @@ test("dashboard is additive, repeatable, owned-only and defaults to 48 hours in 
           b.y + b.h <= a.y,
       );
     }
+    for (const id of [2, 3, 4, 5, 6, 7, 8]) {
+      const left = panels.find((panel) => panel.id === id);
+      const right = panels.find((panel) => panel.id === id + 100);
+      assert.deepEqual(left.gridPos, { ...right.gridPos, x: 0 });
+      assert.equal(right.gridPos.x, 12);
+      assert.equal(left.gridPos.w, 12);
+      assert.match(left.title, /^Aurora · /);
+      assert.match(right.title, /^🍒💣 · /);
+    }
+    assert.equal(panels.find((panel) => panel.id === 8).options.reduceOptions.fields,
+      "/^(Last battery report|Recorded state)$/");
   }
   assert.match(queries.get(2), /ideal_battery_range_km IS NOT NULL/);
   assert.match(queries.get(3), /ideal_battery_range_km IS NOT NULL/);
@@ -140,13 +149,11 @@ test("dashboard is additive, repeatable, owned-only and defaults to 48 hours in 
   );
 });
 
-test("picker and queries exclude traded/other cars even with a URL ID override", async (t) => {
+test("fixed columns resolve owned car IDs and queries exclude traded/other cars", async (t) => {
   const db = await fixture(t);
-  const choices = (await db.query(dashboard.templating.list[0].query)).rows;
-  assert.deepEqual(
-    choices.map((row) => row.__text),
-    ["Aurora", "🍒💣"],
-  );
+  const fixedNow = (id) => queries.get(id).replaceAll("now()", `timestamptz '${now}'`);
+  assert.equal((await db.query(fixedNow(2))).rows[0].Battery, 66);
+  assert.equal((await db.query(fixedNow(102))).rows[0].Battery, 70);
   for (const car of [3, 4]) {
     assert.equal((await db.query(sql(2, car))).rows.length, 0);
     assert.ok(
@@ -155,6 +162,16 @@ test("picker and queries exclude traded/other cars even with a URL ID override",
     assert.equal((await db.query(sql(4, car))).rows[0].Trips, 0);
     assert.equal((await db.query(sql(5, car))).rows[0].Sessions, 0);
     assert.equal((await db.query(sql(6, car))).rows.length, 0);
+  }
+});
+
+test("right-hand metrics execute the same bounded reports for Cherry only", async (t) => {
+  const db = await fixture(t);
+  for (const id of [2, 3, 4, 5, 6]) {
+    assert.deepEqual(
+      (await db.query(sql(id + 100, 2))).rows,
+      (await db.query(sql(id, 2))).rows,
+    );
   }
 });
 
