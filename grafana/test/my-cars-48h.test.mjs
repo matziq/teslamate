@@ -101,6 +101,12 @@ test("dashboard is additive, repeatable, owned-only and defaults to 48 hours in 
   assert.equal(variable.current.value, "$__all");
   assert.equal(variable.hide, 0);
   assert.equal(dashboard.panels[0].repeat, "car_id");
+  const battery = dashboard.panels.find((panel) => panel.id === 2);
+  assert.equal(
+    battery.options.reduceOptions.fields,
+    "/.*/",
+    "Include freshness and recorded-state text fields, not just numeric fields",
+  );
   assert.equal(new Set(dashboard.panels.map((panel) => panel.id)).size, 6);
   const panels = dashboard.panels.filter((panel) => panel.type !== "row");
   for (const panel of panels) {
